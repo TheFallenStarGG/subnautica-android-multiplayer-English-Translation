@@ -1,26 +1,8 @@
 #include "player_marker_policy.h"
 
-// Archived HUD experiments below are NOT production implementations. Creation and
-// heuristic cleanup requests are refused. Only explicit text control and a read-only
-// probe are reachable from the entrypoint; no Android-wide impossibility is established.
-// This fragment currently relies on unpublished local experiment helpers; see docs.
-// Original experiment goal: a real HUD ping, the same system that draws Seamoth/beacon markers
-// (PingInstance + PingManager -> uGUI_Pings). The game itself projects the icon, the
-// label and the distance; the mod only owns a bare transform that follows the peer.
-//
-// Nothing is rendered in the world: the marker object carries a PingInstance and a
-// Transform, no Renderer and no model, so it cannot be seen as scenery and cannot
-// collide. Creation is opt-in through a request file so a broken first attempt can
-// never take a session down unasked.
-//
-// The text hint from the first version stays as a fallback: it is what proves the
-// session is healthy when the ping system is unavailable.
 constexpr const char* kPingMarkerRequest =
     "/sdcard/Android/data/com.unknownworlds.subnautica/files/mod_log/ping_marker.request";
 
-// PingType used for the partner marker. 1 is Lifepod, a type the loaded world already
-// carries, so uGUI_Pings is guaranteed to have an icon for it. 6 (Beacon) was used in the
-// attempt that took the game down inside libunity about a second after creation.
 constexpr int kPingPlayerType = 1;
 constexpr float kPingRange = 500.0f;
 
@@ -31,7 +13,6 @@ struct PingMarker {
     bool allow_create = false;
     bool probe_done = false;
     bool created = false;
-    // Set while the marker is parented to nothing and only its position is driven.
     void* game_object = nullptr;
     void* transform = nullptr;
     void* instance = nullptr;
@@ -56,14 +37,8 @@ struct PingMarker {
     Entry<void (*)(void*, void*, void*)> game_object_ctor;
     Entry<void (*)(void*, void*)> manager_register;
     Entry<void (*)(void*, void*, void*)> set_label;
-    // PingInstance.Initialize is private; Nitrox calls it explicitly right after the fields
-    // are written, instead of waiting for Start to do it a frame later.
     Entry<void (*)(void*, void*)> instance_initialize;
-    // PingInstance.SetVisible(bool) is public and notifies the HUD; a freshly instantiated
-    // beacon prefab starts with visible = false, which is why no icon appeared.
     Entry<void (*)(void*, bool, void*)> ping_set_visible;
-    // Explicit HUD notifications. SetVisible/SetLabel early-return when the value already
-    // matches, so a field written beforehand would never reach uGUI_Pings.
     Entry<void (*)(void*, void*)> notify_visible;
     Entry<void (*)(void*, void*)> notify_rename;
     bool allow_create_nitrox = false;
@@ -73,9 +48,6 @@ static PingMarker g_ping_marker;
 
 void* ping_field_of(struct Il2CppClass* klass, const char* name) {
     if (!klass || !il2cpp_class_get_fields || !il2cpp_field_get_name) return nullptr;
-    // Fields declared on the type itself come first; MonoBehaviour/PingInstance keeps
-    // everything we need on PingInstance, but walking up costs nothing and survives a
-    // future move of a field into a base type.
     for (auto* current = klass; current; current = il2cpp_class_get_parent(current)) {
         void* iterator = nullptr;
         for (auto* field = il2cpp_class_get_fields(current, &iterator); field;
@@ -137,8 +109,6 @@ bool ping_marker_resolve() {
     return true;
 }
 
-// The request file mirrors the creature probe's arm file: one line, removed on read, so
-// a marker is never created by surprise after a restart.
 bool ping_marker_read_arm() {
     auto& m = g_ping_marker;
     double now = build_now();
@@ -171,7 +141,6 @@ bool ping_marker_read_arm() {
         LOG_INFO("ping marker: read-only probe requested; text state unchanged");
         break;
     case player_marker::Command::Refused:
-        // Archive only: failed creation/cleanup paths must never be re-enabled by a file.
         LOG_WARN("ping marker: unsafe HUD/cleanup command refused; see PING_MARKER_2026-11-09.md");
         break;
     default:
@@ -186,9 +155,6 @@ bool ping_marker_create() {
     auto& m = g_ping_marker;
     if (m.created) return true;
     if (!ping_marker_resolve()) return false;
-    // Created inactive first: AddComponent on an inactive object does not run the
-    // component's OnEnable, which is where PingInstance reads its fields and registers
-    // itself with PingManager. Everything is in place before that runs.
     auto* game_object_class = find_class_in_domain("UnityEngine", "GameObject");
     if (!game_object_class) return false;
     void* name = il2cpp_string_new("SNMP_PeerMarker");
@@ -227,18 +193,16 @@ bool ping_marker_create() {
     int32_t color = 0;
     if (m.color_field)
         il2cpp_field_set_value(reinterpret_cast<Il2CppObject*>(instance), m.color_field, &color);
-    // A stable id keeps the ping addressable; PingManager keys its table by it.
     void* id = il2cpp_string_new("snmp-peer");
     il2cpp_field_set_value(reinterpret_cast<Il2CppObject*>(instance), m.id_field, &id);
     if (m.set_label && m.set_label.call) {
-        void* label = il2cpp_string_new("Напарник");
+        void* label = il2cpp_string_new("Partner");
         m.set_label.call(instance, label, m.set_label.method);
     }
     m.game_object = go;
     m.transform = transform;
     m.instance = instance;
     m.created = true;
-    // Activating is what runs OnEnable -> Initialize -> PingManager.Register.
     g_set_active.call(go, true, g_set_active.method);
     LOG_INFO("ping marker: created go=%p instance=%p type=%d range=%.0f", go, instance,
              kPingPlayerType, kPingRange);
@@ -247,8 +211,6 @@ bool ping_marker_create() {
 
 void ping_marker_destroy(const char* reason) {
     auto& m = g_ping_marker;
-    // The ping lives on the peer's avatar clone, which the game destroys with the peer. This
-    // only drops the bookkeeping: deactivating the avatar would hide the partner itself.
     LOG_INFO("ping marker: dropped reason=%s updates=%llu", reason, m.updates);
     m.game_object = nullptr;
     m.transform = nullptr;
@@ -257,8 +219,6 @@ void ping_marker_destroy(const char* reason) {
     m.peer = 0;
 }
 
-// Read-only: what pings does this world actually have? Tells us which template can be
-// cloned instead of building a GameObject from scratch, which is what crashed.
 void ping_marker_probe() {
     auto& m = g_ping_marker;
     if (m.probe_done) return;
@@ -292,7 +252,6 @@ void ping_marker_probe() {
         if (go && g_get_name) {
             void* text = g_get_name.call(go, g_get_name.method);
             if (text) {
-                // Il2CppString layout: {klass, monitor, length, chars}; chars start at +0x14.
                 int32_t length = *reinterpret_cast<int32_t*>(reinterpret_cast<char*>(text) + 0x10);
                 const char16_t* chars =
                     reinterpret_cast<const char16_t*>(reinterpret_cast<char*>(text) + 0x14);
@@ -340,9 +299,6 @@ int ping_marker_renderers(void* go, int depth) {
     return total;
 }
 
-// Instantiating an existing ping keeps the object inside Unity's own bookkeeping, which is
-// exactly what the scratch-built GameObject lacked when uGUI_Pings crashed on it. Only a
-// template with no renderers anywhere is accepted, so a clone cannot appear as scenery.
 void* ping_marker_pick_template() {
     auto& m = g_ping_marker;
     void* list = g_find_objects_all.call(m.ping_type_obj, true, g_find_objects_all.method);
@@ -416,7 +372,7 @@ bool ping_marker_clone_create() {
     bool visible = true;
     il2cpp_field_set_value(reinterpret_cast<Il2CppObject*>(instance), m.visible_field, &visible);
     if (m.set_label && m.set_label.call) {
-        void* label = il2cpp_string_new("Напарник");
+        void* label = il2cpp_string_new("Partner");
         m.set_label.call(instance, label, m.set_label.method);
     }
     m.game_object = go;
@@ -429,12 +385,6 @@ bool ping_marker_clone_create() {
     return true;
 }
 
-// Attach the ping to the peer's avatar clone instead of building a GameObject.
-//
-// The clone is a real scene object that the game already moves and destroys, so the marker
-// needs no transform driving of its own: origin is the clone's own transform. AddComponent
-// on an existing object is the same call this mod already makes for SkyApplier, so the one
-// remaining difference from the attempt that crashed is that no object is created here.
 bool ping_marker_attach(void* avatar_go) {
     auto& m = g_ping_marker;
     if (!avatar_go || !ping_marker_resolve()) return false;
@@ -467,7 +417,7 @@ bool ping_marker_attach(void* avatar_go) {
     void* id = il2cpp_string_new("snmp-peer");
     il2cpp_field_set_value(reinterpret_cast<Il2CppObject*>(instance), m.id_field, &id);
     if (m.set_label && m.set_label.call) {
-        void* label = il2cpp_string_new("Напарник");
+        void* label = il2cpp_string_new("Partner");
         m.set_label.call(instance, label, m.set_label.method);
     }
     m.instance = instance;
@@ -477,13 +427,6 @@ bool ping_marker_attach(void* avatar_go) {
     return true;
 }
 
-// Faithful copy of Nitrox's PlayerPing.SpawnPlayerPing sequence (NitroxClient/MonoBehaviours/
-// Gui/InGame/PlayerPing.cs), which is known to work on the PC build:
-//   new GameObject -> AddComponent<PingInstance> -> set pingType/origin/minDist/_label/
-//   displayPingInManager/visible -> Initialize() explicitly.
-// Differences from our earlier attempts, all deliberately kept: PingType.Signal instead of
-// Beacon or Lifepod, minDist = 5, `range` left untouched, `_id` left empty so Initialize
-// generates the GUID itself, and no reliance on Start.
 bool ping_marker_create_nitrox() {
     auto& m = g_ping_marker;
     if (!ping_marker_resolve()) return false;
@@ -509,7 +452,7 @@ bool ping_marker_create_nitrox() {
         return false;
     }
     void* transform = g_get_go_transform.call(go, g_get_go_transform.method);
-    int32_t type = 7;  // PingType.Signal
+    int32_t type = 7;
     il2cpp_field_set_value(reinterpret_cast<Il2CppObject*>(instance), m.type_field, &type);
     il2cpp_field_set_value(reinterpret_cast<Il2CppObject*>(instance), m.origin_field, &transform);
     if (m.min_dist_field) {
@@ -523,7 +466,7 @@ bool ping_marker_create_nitrox() {
     bool visible = true;
     il2cpp_field_set_value(reinterpret_cast<Il2CppObject*>(instance), m.visible_field, &visible);
     if (m.set_label && m.set_label.call) {
-        void* label = il2cpp_string_new("Напарник");
+        void* label = il2cpp_string_new("Partner");
         m.set_label.call(instance, label, m.set_label.method);
     }
     m.game_object = go;
@@ -537,10 +480,6 @@ bool ping_marker_create_nitrox() {
     return true;
 }
 
-// The game's own Beacon prefab. Everything the crash-prone path needed by hand
-// (PingInstance, registration, HUD icon) is already wired inside the prefab by the game,
-// and spawning a prefab is the path this mod already uses for vehicles and held props.
-// TechType.Beacon = 508.
 constexpr uint32_t kBeaconTechType = 508;
 
 bool ping_marker_spawn_beacon(const Vector3& position) {
@@ -552,8 +491,6 @@ bool ping_marker_spawn_beacon(const Vector3& position) {
     }
     void* prefab = find_prefab_source(kBeaconTechType);
     if (!prefab) {
-        // Poll once a second instead of silently waiting: a failed or still-loading prefab
-        // request used to look exactly like a broken HUD.
         static double next_wait_log = 0;
         double now = build_now();
         if (now >= next_wait_log) {
@@ -573,12 +510,9 @@ bool ping_marker_spawn_beacon(const Vector3& position) {
     m.game_object = go;
     m.transform = g_get_go_transform ? g_get_go_transform.call(go, g_get_go_transform.method)
                                      : nullptr;
-    // The prefab's own ping is registered by the game; only its display parameters are
-    // rewritten. range=5 on the prefab is why the HUD icon vanished a few metres away.
     if (m.ping_type_obj && g_get_component && !g_get_component_is_string) {
         void* ping = find_component_in_hierarchy(go, m.ping_type_obj, nullptr, 0);
         if (!ping && g_get_component) {
-            // The ping can sit on a child object rather than on the root.
             ping = g_get_component.call(go, m.ping_type_obj, g_get_component.method);
         }
         if (ping) {
@@ -597,12 +531,9 @@ bool ping_marker_spawn_beacon(const Vector3& position) {
                                        &min_dist);
             }
             if (m.set_label && m.set_label.call) {
-                void* label = il2cpp_string_new("Напарник");
+                void* label = il2cpp_string_new("Partner");
                 m.set_label.call(ping, label, m.set_label.method);
             }
-            // SetVisible compares against the current value and returns early, so it runs
-            // before anything writes the field; the explicit notify covers the case where the
-            // prefab already started with visible = true.
             if (m.ping_set_visible && m.ping_set_visible.call)
                 m.ping_set_visible.call(ping, true, m.ping_set_visible.method);
             bool visible = true;
@@ -612,7 +543,7 @@ bool ping_marker_spawn_beacon(const Vector3& position) {
                 m.notify_visible.call(ping, m.notify_visible.method);
             if (m.notify_rename && m.notify_rename.call)
                 m.notify_rename.call(ping, m.notify_rename.method);
-            LOG_INFO("ping marker: beacon ping tuned instance=%p range=%.0f visible=1 label=Напарник "
+            LOG_INFO("ping marker: beacon ping tuned instance=%p range=%.0f visible=1 label=Partner "
                      "notify_visible=%p notify_rename=%p",
                      ping, kPingRange, (void*)m.notify_visible.call,
                      (void*)m.notify_rename.call);
@@ -626,8 +557,6 @@ bool ping_marker_spawn_beacon(const Vector3& position) {
     return true;
 }
 
-// Removes beacons this mod spawned: they carry our label, so a player-placed beacon is
-// never touched. One-shot, requested by the "cleanup" arm file.
 void ping_marker_cleanup() {
     auto& m = g_ping_marker;
     if (!ping_marker_resolve()) return;
@@ -642,11 +571,10 @@ void ping_marker_cleanup() {
     int removed = 0;
     int sampled = 0;
     for (int i = 0; i < count && i < 512; ++i) {
-        if (removed >= 48) break;  // bounded per frame: 800 objects must not hitch the game
+        if (removed >= 48) break;
         void* ping = g_array_get_value.call(list, i, g_array_get_value.method);
         if (!ping) continue;
         void* label_field = m.id_field;
-        // _label is not the id; resolve it once.
         if (!m.label_field) m.label_field = ping_field_of(m.ping_class, "_label");
         label_field = m.label_field;
         if (!label_field) continue;
@@ -663,7 +591,7 @@ void ping_marker_cleanup() {
             LOG_INFO("ping marker: cleanup sample [%d] label='%s' type=%d", i, name, ptype);
             ++sampled;
         }
-        if (strcmp(name, "Напарник")) continue;
+        if (strcmp(name, "Partner")) continue;
         void* go = g_get_game_object.call(ping, g_get_game_object.method);
         if (!go) continue;
         g_object_destroy.call(go, g_object_destroy.method);
@@ -680,16 +608,11 @@ void ping_marker_cleanup() {
 
 void tick_player_marker(const LocalState& local) {
     auto& m = g_ping_marker;
-    // The arm file is read before any world/role gate: an isolated test must be able to run
-    // in solo, where no peer exists and the role note was never delivered.
     ping_marker_read_arm();
     const bool role_ready = local.valid && g_role_known && contents_world_ready() && world_operations_ready();
     tick_player_hud_marker(local,m.control.hud_enabled&&role_ready);
     if (!local.valid || !m.control.active()) return;
     if (!role_ready) {
-        // Isolated paths: a live world is enough. The normal path still waits for the full
-        // session/world gate. Cleanup must work in solo too, otherwise a test world cannot
-        // be tidied up without a second player.
         const bool solo_allowed =
             m.allow_create_nitrox || m.allow_create_beacon || m.cleanup_requested;
         if (!solo_allowed || g_world_live_since <= 0.0) return;
@@ -712,8 +635,6 @@ void tick_player_marker(const LocalState& local) {
         if (!seen) seen = &peers[i];
     }
     if (!seen) {
-        // Isolated test path: neither the Nitrox sequence nor the beacon needs a peer, so a
-        // marker can be created at the local position to check it on a single phone.
         Vector3 self{local.x, local.y, local.z + 3.0f};
         if (m.control.text_enabled && !m.created) {
             if (m.allow_create_nitrox) {
@@ -742,27 +663,22 @@ void tick_player_marker(const LocalState& local) {
         g_set_position.call(m.transform, position, g_set_position.method);
     }
     if (m.created) ++m.updates;
-    // Text fallback, kept from the first version: five seconds, distance and bearing.
     double now = build_now();
     if (now < m.next_report) return;
     m.next_report = now + 5.0;
     float dx = seen->x - local.x, dy = seen->y - local.y, dz = seen->z - local.z;
     float dist = sqrtf(dx * dx + dy * dy + dz * dz);
     if (!std::isfinite(dist) || dist > 100000.0f) return;
-    // view_yaw comes from Player.camAnchor, whose yaw runs opposite to the body/model yaw
-    // used by atan2(dx, dz) - the same convention mismatch that needed the +180 turn fix in
-    // drive_avatar_animator. Without it every side read backwards: the partner behind was
-    // reported as "впереди" and left/right swapped with it.
     const float world_deg = atan2f(dx, dz) * 57.2957795f;
     const float marker_yaw = local.view_yaw + 180.0f;
     const auto direction = creature_motion::bearing(dx, dz, marker_yaw);
-    const char* side = direction == creature_motion::Bearing::Ahead ? "впереди"
-        : direction == creature_motion::Bearing::Right               ? "справа"
-        : direction == creature_motion::Bearing::Behind              ? "сзади"
-                                                                    : "слева";
-    const char* height = dy > 2 ? ", выше" : dy < -2 ? ", ниже" : "";
+    const char* side = direction == creature_motion::Bearing::Ahead ? "ahead"
+        : direction == creature_motion::Bearing::Right               ? "to the right"
+        : direction == creature_motion::Bearing::Behind              ? "behind"
+                                                                    : "to the left";
+    const char* height = dy > 2 ? ", above" : dy < -2 ? ", below" : "";
     char text[256];
-    snprintf(text, sizeof(text), "SNMP: напарник — %.0f м, %s%s", dist, side, height);
+    snprintf(text, sizeof(text), "SNMP: partner — %.0f m, %s%s", dist, side, height);
     motion_notify(text);
     LOG_INFO("player marker: peer=%08x dist=%.1f side=%s%s ping=%u updates=%llu "
              "world_deg=%.1f view_yaw=%.1f marker_yaw=%.1f",
