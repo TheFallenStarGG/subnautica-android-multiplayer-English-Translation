@@ -1,4 +1,3 @@
-// One shared GUID, opt-in on BOTH devices, 60 seconds. No spawning or save writes.
 constexpr const char* kMotionProbeRequest="/sdcard/Android/data/com.unknownworlds.subnautica/files/mod_log/creature_motion.request";
 struct CreatureMotionProbe {
     bool armed=false,host=false,selected=false,streaming=false,ending=false;
@@ -25,9 +24,9 @@ void motion_hint(const LocalState& local) {
     auto& p=g_creature_probe;Vector3 pos=g_get_position.call(g_get_transform.call(p.fish,g_get_transform.method),g_get_position.method);
     float dx=pos.x-local.x,dy=pos.y-local.y,dz=pos.z-local.z;
     const auto direction=creature_motion::bearing(dx,dz,local.view_yaw);
-    const char* side=direction==creature_motion::Bearing::Ahead?"впереди":direction==creature_motion::Bearing::Right?"справа":direction==creature_motion::Bearing::Behind?"сзади":"слева";
-    const char* height=dy>2?", выше":dy<-2?", ниже":"";
-    char text[256];snprintf(text,sizeof(text),"SNMP: тестовая рыба — %.0f м, %s%s",sqrtf(dx*dx+dy*dy+dz*dz),side,height);
+    const char* side=direction==creature_motion::Bearing::Ahead?"ahead":direction==creature_motion::Bearing::Right?"to the right":direction==creature_motion::Bearing::Behind?"behind":"to the left";
+    const char* height=dy>2?", above":dy<-2?", below":"";
+    char text[256];snprintf(text,sizeof(text),"SNMP: test fish — %.0f m, %s%s",sqrtf(dx*dx+dy*dy+dz*dz),side,height);
     motion_notify(text);
 }
 
@@ -65,7 +64,7 @@ void motion_finish(const char* reason) {
     auto& m=g_creature_motion_probe;
     LOG_INFO("motion probe: finished role=%s id=%s reason=%s rx=%u applied=%u reenabled=%u max_apply_error=%.5f max_frame_drift=%.5f max_stale_drift=%.5f stale_frames=%u max_age=%.3f",
         m.host?"host":"guest",g_creature_probe.id,reason,m.received,m.applied,m.reenabled,m.maximum_error,m.maximum_frame_drift,m.maximum_stale_drift,m.stale_frames,m.maximum_age);
-    if(m.streaming||m.ending)motion_notify("SNMP: проверка рыбы завершена");
+    if(m.streaming||m.ending)motion_notify("SNMP: fish test finished");
     probe_finish(reason);m.armed=false;m.selected=false;m.streaming=false;m.ending=false;
 }
 bool motion_current_context() {
@@ -126,7 +125,6 @@ bool tick_creature_motion_probe(const LocalState& local) try {
             if(incoming.kind!=cm::Request||m.ending)continue;
             if(m.selected){if(!cm::same_run(m.request,incoming)||incoming.sender!=m.peer)continue;}
             else {
-                // Only an exact active wild Boomerang is eligible. Never choose a nearby substitute.
                 void* fish=motion_find_exact(incoming);m.request=incoming;m.peer=incoming.sender;
                 if(!fish||!probe_bind(fish,0)){
                     auto refused=motion_reply(cm::Refuse);net_creature_probe_send(refused);
@@ -141,7 +139,7 @@ bool tick_creature_motion_probe(const LocalState& local) try {
             if(incoming.kind==cm::Refuse){motion_finish("host refused exact identity");break;}
             if(incoming.kind==cm::End){motion_finish("explicit host end");break;}
             if(incoming.kind!=cm::Pose||!m.receiver.accept(incoming,now))continue;
-            if(m.stale_notice){m.stale_notice=false;LOG_INFO("motion probe: guest resumed seq=%u after_age=%.3f; AI stays suppressed",incoming.sequence,m.maximum_age);motion_notify("SNMP: движение рыбы снова приходит");}
+            if(m.stale_notice){m.stale_notice=false;LOG_INFO("motion probe: guest resumed seq=%u after_age=%.3f; AI stays suppressed",incoming.sequence,m.maximum_age);motion_notify("SNMP: fish movement is arriving again");}
             if(!m.streaming){motion_freeze_guest();m.streaming=true;m.started=now;}
             ++m.received;
             LOG_INFO("motion probe: rx seq=%u id=%s pos=%.3f,%.3f,%.3f host_ms=%u",incoming.sequence,p.id,incoming.position[0],incoming.position[1],incoming.position[2],incoming.elapsed_ms);
@@ -172,10 +170,10 @@ bool tick_creature_motion_probe(const LocalState& local) try {
     if(m.host){
         if(now-m.started>=cm::kRunSeconds){motion_host_end("60s complete");return true;}
         if(cm::controlled_gap(m.gap_profile,now-m.started)){
-            if(!m.gap_active){m.gap_active=true;LOG_INFO("motion probe: host controlled gap start elapsed=%.3f seq=%u",now-m.started,m.sequence);motion_notify("SNMP: проверяем паузу движения на 5 секунд");}
+            if(!m.gap_active){m.gap_active=true;LOG_INFO("motion probe: host controlled gap start elapsed=%.3f seq=%u",now-m.started,m.sequence);motion_notify("SNMP: testing a 5-second movement pause");}
             return true;
         }
-        if(m.gap_active&&!m.gap_done){m.gap_active=false;m.gap_done=true;LOG_INFO("motion probe: host controlled gap end elapsed=%.3f seq=%u",now-m.started,m.sequence);motion_notify("SNMP: передача движения возобновлена");}
+        if(m.gap_active&&!m.gap_done){m.gap_active=false;m.gap_done=true;LOG_INFO("motion probe: host controlled gap end elapsed=%.3f seq=%u",now-m.started,m.sequence);motion_notify("SNMP: movement updates resumed");}
         if(now>=m.next_send){
             m.next_send=now+.1;auto pose=motion_reply(cm::Pose);pose.sequence=++m.sequence;
             pose.elapsed_ms=uint32_t((now-m.started)*1000);
@@ -188,7 +186,6 @@ bool tick_creature_motion_probe(const LocalState& local) try {
         if(now>=m.next_send){m.next_send=now+.5;net_creature_probe_send(m.request);}
     }else {
         if(now-m.started>=cm::kGuestDeadline){motion_finish("finite local test deadline; not a packet-silence fallback");return false;}
-        // Packet silence keeps the selected fish suppressed and holds its last host pose.
         for(int i=0;i<p.count;++i)if(probe_exists(p.saved[i].component)&&g_behaviour_get_enabled.call(p.saved[i].component,g_behaviour_get_enabled.method)){
             ++m.reenabled;g_behaviour_set_enabled.call(p.saved[i].component,false,g_behaviour_set_enabled.method);
         }
@@ -200,7 +197,7 @@ bool tick_creature_motion_probe(const LocalState& local) try {
             float frame_drift=0;
             if(m.last_written_valid){Vector3 before=g_get_position.call(tr,g_get_position.method);frame_drift=sqrtf((before.x-m.last_written.x)*(before.x-m.last_written.x)+(before.y-m.last_written.y)*(before.y-m.last_written.y)+(before.z-m.last_written.z)*(before.z-m.last_written.z));m.maximum_frame_drift=std::max(m.maximum_frame_drift,frame_drift);}
             if(age>.5){++m.stale_frames;m.maximum_stale_drift=std::max(m.maximum_stale_drift,frame_drift);
-                if(!m.stale_notice){m.stale_notice=true;LOG_INFO("motion probe: guest holding stale pose seq=%u age=%.3f; AI stays suppressed",pose.sequence,age);motion_notify("SNMP: пауза передачи — рыба ждёт хоста");}}
+                if(!m.stale_notice){m.stale_notice=true;LOG_INFO("motion probe: guest holding stale pose seq=%u age=%.3f; AI stays suppressed",pose.sequence,age);motion_notify("SNMP: updates paused — fish is waiting for the host");}}
             g_build_set_position.call(tr,pos,g_build_set_position.method);g_set_rotation.call(tr,rot,g_set_rotation.method);
             Vector3 read=g_get_position.call(tr,g_get_position.method);float error=sqrtf((read.x-pos.x)*(read.x-pos.x)+(read.y-pos.y)*(read.y-pos.y)+(read.z-pos.z)*(read.z-pos.z));
             m.last_written=read;m.last_written_valid=true;
