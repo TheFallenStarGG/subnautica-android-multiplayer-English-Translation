@@ -1,5 +1,3 @@
-// Unity-thread transaction coordinator. Transport reuses the bounded ordered
-// event stream and item serializer already used by shared lockers.
 #include "fish_pickup.h"
 namespace fp=fish_pickup;
 struct FishPickupHost {lc::Authority authority;bool initialized=false;};
@@ -142,8 +140,6 @@ bool fish_pickup_serialize(void* pickup,std::vector<uint8_t>* bytes) {
     if(n<=0||n>int(lc::kMaxItemBytes))return false;
     bytes->assign(static_cast<uint8_t*>(data)+0x20,static_cast<uint8_t*>(data)+0x20+n);return true;
 }
-// Stop managing an original only while its GameObject is inactive. Restoring
-// saved Behaviour flags must not run its AI between deserialization and pickup.
 void fish_pickup_park(const fp::Identity& id) {
     for(auto& r:g_boomerang.replicas)if(r.identity.fish==id.fish&&r.identity.prefab==id.prefab) {
         if(r.visual){release_boomerang(r);continue;}
@@ -170,20 +166,20 @@ bool fish_pickup_begin_load(const lc::Message& m) {
     fp::Identity id;if(!fp::identity(m.locker,&id)||!s.pending.may_restore(m))return false;
     void* container=contents_inventory();
     if(!container||!a.room_tech.call(container,m.item.tech,a.room_tech.method)) {
-        fish_pickup_notice("SNMP: в инвентаре нет места для рыбы.");fish_pickup_cancel();return false;
+        fish_pickup_notice("SNMP: no inventory space for the fish.");fish_pickup_cancel();return false;
     }
     ContentsNativeItem owned;
     if(fish_pickup_inventory_item(m,&owned)){
-        s.failed=true;fish_pickup_notice("SNMP: такой ID уже есть в инвентаре. Сохрани диагностику.");return false;
+        s.failed=true;fish_pickup_notice("SNMP: this ID is already in the inventory. Save diagnostics.");return false;
     }
-    if(!fish_pickup_journal(m,net_local_id())){fish_pickup_notice("SNMP: не удалось записать журнал подбора.");fish_pickup_cancel();return false;}
+    if(!fish_pickup_journal(m,net_local_id())){fish_pickup_notice("SNMP: could not write the pickup journal.");fish_pickup_cancel();return false;}
     s.granted=m;s.pending.loading=true;
     fish_pickup_park(id);
     uint8_t hashed[16]{};guid_from_string(m.item.id.c_str(),hashed);
     void* existing=find_pickupable_by_guid(hashed),*existing_uid=nullptr;
     if(existing) {
         void* owner=contents_field(contents_field(existing,a.pickup_inventory_item),a.item_owner);
-        if(owner){s.failed=true;fish_pickup_notice("SNMP: конфликт владельца рыбы. Подбор удерживается.");return false;}
+        if(owner){s.failed=true;fish_pickup_notice("SNMP: fish ownership conflict. Pickup is on hold.");return false;}
         void* go=g_get_game_object.call(existing,g_get_game_object.method);
         g_set_active.call(go,false,g_set_active.method);existing_uid=build_uid(existing);
         if(!existing_uid){s.failed=true;return false;}
@@ -198,8 +194,6 @@ bool fish_pickup_begin_load(const lc::Message& m) {
     a.array_set.call(roots,stream,1,a.array_set.method);
     memcpy(static_cast<uint8_t*>(bytes)+0x20,m.item.data.data(),m.item.data.size());
     a.serializer_ctor.call(serializer,a.serializer_ctor.method);a.stream_input.call(stream,bytes,a.stream_input.method);
-    // The existing serializer uses forceInactiveRoot=true. No new fish AI is
-    // activated while its native item state is being restored.
     void* task=a.deserialize.call(serializer,stream,existing_uid,1,0,nullptr,0,0,a.deserialize.method);
     if(!task){s.failed=true;return false;}
     a.array_set.call(roots,task,3,a.array_set.method);
@@ -216,7 +210,7 @@ void fish_pickup_poll_load() {
     if((!s.pending.loading&&!s.pending.applied)||!load.task||s.pending.committed)return;
     void* go=contents_field(contents_field(load.task,load.result_field),load.value_field);
     if(!probe_exists(go)) {
-        if(build_now()-load.started>30){s.failed=true;fish_pickup_notice("SNMP: восстановление рыбы задержалось. Сохрани диагностику.");}
+        if(build_now()-load.started>30){s.failed=true;fish_pickup_notice("SNMP: fish recovery is delayed. Save diagnostics.");}
         return;
     }
     const auto& m=s.granted;fp::Identity id;fp::identity(m.locker,&id);
@@ -226,17 +220,17 @@ void fish_pickup_poll_load() {
         int(g_pickup_get_tech.call(pickup,g_pickup_get_tech.method))!=m.item.tech||
         !boomerang_identity(build_uid(pickup),exact)||exact.fish!=id.fish||exact.prefab!=id.prefab||
         g_boomerang.active.call(go,g_boomerang.active.method)) {
-        s.failed=true;fish_pickup_notice("SNMP: восстановленная рыба не прошла проверку ID/типа/неактивности.");return;
+        s.failed=true;fish_pickup_notice("SNMP: recovered fish failed the ID/type/inactive check.");return;
     }
     void* container=contents_inventory();if(!container)return;
     if(!a.room.call(container,pickup,a.room.method)) {
-        if(build_now()>=load.next_notice){load.next_notice=build_now()+5;fish_pickup_notice("SNMP: освободи место в инвентаре. Рыба зарезервирована.");}return;
+        if(build_now()>=load.next_notice){load.next_notice=build_now()+5;fish_pickup_notice("SNMP: free up inventory space. The fish is reserved.");}return;
     }
     if(!s.pending.applied) {
         s.pending.loading=false;s.pending.applied=true;
         auto applied=s.pending.request;applied.kind=lc::Applied;applied.item.id=m.item.id;applied.item.data.clear();
         auto journal=m;journal.kind=lc::Applied;
-        if(!fish_pickup_journal(journal,net_local_id())){s.failed=true;fish_pickup_notice("SNMP: ошибка журнала подготовки рыбы; сохрани диагностику.");return;}
+        if(!fish_pickup_journal(journal,net_local_id())){s.failed=true;fish_pickup_notice("SNMP: fish preparation journal error; save diagnostics.");return;}
         fish_pickup_send(applied);s.next_retry=build_now()+2;
         LOG_INFO("fish pickup: guest prepared inactive item=%s request=%llu",m.item.id.c_str(),(unsigned long long)m.request);
     }
@@ -248,11 +242,11 @@ void fish_pickup_poll_load() {
         --g_applying_remote;
     }
     ContentsNativeItem item;
-    if(!added||!fish_pickup_inventory_item(m,&item)||item.pickup!=pickup){s.failed=true;fish_pickup_notice("SNMP: игра не подтвердила помещение рыбы в инвентарь.");return;}
+    if(!added||!fish_pickup_inventory_item(m,&item)||item.pickup!=pickup){s.failed=true;fish_pickup_notice("SNMP: the game did not confirm the fish was added to inventory.");return;}
     g_set_active.call(go,false,g_set_active.method);
     s.pending.committed=true;
     auto journal=m;journal.kind=lc::Done;
-    if(!fish_pickup_journal(journal,net_local_id(),true)){s.failed=true;fish_pickup_notice("SNMP: ошибка журнала после подбора; сохрани диагностику.");return;}
+    if(!fish_pickup_journal(journal,net_local_id(),true)){s.failed=true;fish_pickup_notice("SNMP: journal error after pickup; save diagnostics.");return;}
     if(g_fish_pickup_api.sound)g_fish_pickup_api.sound.call(pickup,g_fish_pickup_api.sound.method);
     LOG_INFO("fish pickup: guest inventory applied item=%s request=%llu exactly_one=1",m.item.id.c_str(),(unsigned long long)m.request);
     s.pending={};s.granted={};s.got_done=false;load.roots.clear();
@@ -312,15 +306,13 @@ void fish_pickup_handle(uint32_t origin,const lc::Message& incoming) {
             void* pickup=find_pickupable_by_guid(hashed);
             if(pickup) {
                 void* go=g_get_game_object.call(pickup,g_get_game_object.method);
-                if(object_in_local_inventory(go)){s.failed=true;fish_pickup_notice("SNMP: конфликт подбора рыбы на хосте. Сохрани диагностику.");return;}
+                if(object_in_local_inventory(go)){s.failed=true;fish_pickup_notice("SNMP: fish pickup conflict on the host. Save diagnostics.");return;}
                 contents_suppress(pickup);g_set_active.call(go,false,g_set_active.method);
-                // Retain the dormant exact object for the existing item-drop
-                // channel, with Pickupable's normal disabled-state bookkeeping.
                 g_fish_pickup_api.item_pickup.call(pickup,false,g_fish_pickup_api.item_pickup.method);
                 g_set_active.call(go,false,g_set_active.method);
             }
             auto done=auth.finish(origin,q,true);
-            if(!fish_pickup_journal(done,origin,true)){s.failed=true;fish_pickup_notice("SNMP: не удалось завершить журнал подбора на хосте.");return;}
+            if(!fish_pickup_journal(done,origin,true)){s.failed=true;fish_pickup_notice("SNMP: could not finish the pickup journal on the host.");return;}
             fish_pickup_done_local(done);done.recipient=0;done.item.data.clear();fish_pickup_send(done);
             LOG_INFO("fish pickup: host committed item=%s peer=%08x request=%llu",grant.item.id.c_str(),origin,(unsigned long long)q.request);
         }
@@ -333,7 +325,7 @@ void fish_pickup_handle(uint32_t origin,const lc::Message& incoming) {
             fp::Identity pending;
             if(fp::identity(s.pending.request.locker,&pending)&&pending.fish==id.fish&&
                 (s.pending.request.revision!=incoming.revision||s.pending.loading||s.pending.applied)){
-                s.failed=true;fish_pickup_notice("SNMP: рыба сменила состояние во время подбора; сохрани диагностику.");return;
+                s.failed=true;fish_pickup_notice("SNMP: fish state changed during pickup; save diagnostics.");return;
             }
         }
         s.reset_revisions[id.fish]=incoming.revision;s.revisions[id.fish]=incoming.revision;
@@ -349,14 +341,14 @@ void fish_pickup_handle(uint32_t origin,const lc::Message& incoming) {
         if(s.pending.cancelling){fish_pickup_cancel();return;}
         if(s.pending.may_restore(incoming))fish_pickup_begin_load(incoming);
     } else if(incoming.kind==lc::Reject&&s.pending.owns(incoming)) {
-        if(s.pending.applied||s.pending.loading){s.failed=true;fish_pickup_notice("SNMP: конфликт подтверждения подбора. Сохрани диагностику.");return;}
+        if(s.pending.applied||s.pending.loading){s.failed=true;fish_pickup_notice("SNMP: pickup confirmation conflict. Save diagnostics.");return;}
         fish_pickup_journal(incoming,net_local_id(),true);s.pending={};s.granted={};
         s.revisions[id.fish]=std::max(fish_pickup_revision(id.fish),incoming.revision);
-        fish_pickup_notice("SNMP: рыбу уже забрали или она вне досягаемости.");
+        fish_pickup_notice("SNMP: the fish was already taken or is out of reach.");
     } else if(incoming.kind==lc::Done) {
         if(incoming.revision<=fish_pickup_revision(id.fish))return;
         if(s.pending.owns(incoming)) {
-            if(!s.pending.applied){s.failed=true;fish_pickup_notice("SNMP: подтверждение рыбы пришло до помещения в инвентарь.");return;}
+            if(!s.pending.applied){s.failed=true;fish_pickup_notice("SNMP: fish confirmation arrived before it reached the inventory.");return;}
             s.got_done=true;
             LOG_INFO("fish pickup: guest host commit received item=%s request=%llu",incoming.item.id.c_str(),(unsigned long long)incoming.request);
         }
@@ -364,8 +356,6 @@ void fish_pickup_handle(uint32_t origin,const lc::Message& incoming) {
     }
 }
 
-// The item channel still owns normal Drop(). Release a completed pickup's
-// tombstone only on that exact item, and publish a new lifecycle revision.
 void fish_pickup_on_drop(void* pickup) {
     auto& s=g_fish_pickup;
     if(!s.context||s.failed||s.removed.empty()||!probe_exists(pickup))return;
@@ -406,13 +396,13 @@ void tick_fish_pickup(const LocalState& local) try {
     const auto host=net_session_host_id();
     if(!s.context||s.session!=session||s.epoch!=epoch||s.host!=host||s.generation!=g_world_context_generation) {
         bool reserved=false;for(const auto& entry:s.hosts)reserved|=entry.second.authority.reserved;
-        if(s.context&&(s.pending.used||reserved)){s.failed=true;fish_pickup_notice("SNMP: сессия сменилась во время подбора. Сохрани диагностику.");return;}
+        if(s.context&&(s.pending.used||reserved)){s.failed=true;fish_pickup_notice("SNMP: session changed during pickup. Save diagnostics.");return;}
         s.context=true;s.session=session;s.epoch=epoch;s.host=host;s.generation=g_world_context_generation;
         s.hosts.clear();s.removed.clear();s.revisions.clear();s.reset_revisions.clear();s.pose_floors.clear();s.assembly.clear();s.incoming.clear();s.outgoing.clear();
     }
     fish_pickup_install();
     if(s.failed)return;
-    if(!s.journals_checked){s.journals_checked=true;if(!fish_pickup_check_journals()){s.failed=true;fish_pickup_notice("SNMP: есть незавершённый подбор прошлого запуска. Сохрани диагностику.");return;}}
+    if(!s.journals_checked){s.journals_checked=true;if(!fish_pickup_check_journals()){s.failed=true;fish_pickup_notice("SNMP: an unfinished pickup exists from the last run. Save diagnostics.");return;}}
     if(!g_fish_pickup_api.hooks||!fish_pickup_live())return;
     fish_pickup_poll_load();
     for(int i=0;i<4&&!s.failed&&!s.incoming.empty();++i){auto m=std::move(s.incoming.front());s.incoming.pop_front();fish_pickup_handle(m.first,m.second);}
@@ -420,7 +410,6 @@ void tick_fish_pickup(const LocalState& local) try {
     if(s.pending.used&&build_now()>=s.next_retry&&s.outgoing.size()<8) {
         auto m=s.pending.request;m.item.data.clear();
         if(s.pending.applied)m.kind=lc::Applied;else if(s.pending.cancelling)m.kind=lc::Cancel;
-        // Loading waits for its native result; it must not request a second restore.
         if(!s.pending.loading)fish_pickup_send(m);
         s.next_retry=build_now()+2;
     }
@@ -433,4 +422,4 @@ void tick_fish_pickup(const LocalState& local) try {
         if(!net_try_post_world_event(e))break;
         if(++out.part*(capacity-lc::kFrameHeader)>=out.blob.size())s.outgoing.pop_front();
     }
-} catch(...){g_fish_pickup.failed=true;fish_pickup_notice("SNMP: ошибка подбора рыбы. Повторы остановлены; сохрани диагностику.");}
+} catch(...){g_fish_pickup.failed=true;fish_pickup_notice("SNMP: fish pickup error. Retries stopped; save diagnostics.");}
