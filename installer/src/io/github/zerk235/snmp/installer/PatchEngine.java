@@ -220,9 +220,9 @@ final class PatchEngine {
 
     static void verifyExperimentalRuntime(List<File> sources, ApkPatcher.Progress progress) throws Exception {
         Map<String, String> expected = new LinkedHashMap<>();
-        expected.put("lib/arm64-v8a/libil2cpp.so", "a01b429902d5925fdcbe29a5347fcac9385a7091073aaf23a6c2970318d9afec");
-        expected.put("lib/arm64-v8a/libunity.so", "5ed97268e53cf925f6e852e3eccf7cc388396da7fa96a7e6a5848ac05ea27bb3");
-        expected.put("assets/bin/Data/Managed/Metadata/global-metadata.dat", "ecb4822463643a94056469372ce0a10afa60e6322f145c8bb97849427c5b5d1d");
+        expected.put("lib/arm64-v8a/libil2cpp.so", "ecb4822463643a94056469372ce0a10afa60e6322f145c8bb97849427c5b5d1d");
+        expected.put("lib/arm64-v8a/libunity.so", "a01b429902d5925fdcbe29a5347fcac9385a7091073aaf23a6c2970318d9afec");
+        expected.put("assets/bin/Data/Managed/Metadata/global-metadata.dat", "d150c2f5c2e5b9608e00bf8f7f2bb2daf399359b4924a02e7c8e395fca9edadf");
         progress.update("Checking engine compatibility", 0, 0);
         Set<String> found = new HashSet<>();
         List<String> mismatched = new ArrayList<>();
