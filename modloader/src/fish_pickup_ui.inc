@@ -1,5 +1,3 @@
-// Normal Android reticle/touch button, backed by host-authorized pickup rather
-// than by reactivating Pickupable/Creature on a purely visual replica.
 struct FishRayHit {Vector3 point,normal;uint32_t face;float distance;float uv[2];int32_t collider;};
 static_assert(sizeof(FishRayHit)==44,"RaycastHit layout from this game's metadata");
 Entry<uint8_t (*)(Vector3,Vector3,FishRayHit*,float,int32_t,int32_t,void*)> g_fish_raycast;
@@ -41,7 +39,7 @@ void fish_pickup_request(const fish_motion::Message& pose) {
     void* container=contents_inventory();auto& a=g_contents_api;
     const int tech=fish_motion::tech_for_species(pose.species);
     if(!container||!a.room_tech.call(container,tech,a.room_tech.method)) {
-        fish_pickup_notice("SNMP: в инвентаре нет места для рыбы.");return;
+        fish_pickup_notice("SNMP: no inventory space for the fish.");return;
     }
     lc::Message q;q.kind=lc::Request;q.recipient=s.host;q.revision=fish_pickup_revision(pose.fish);
     if(++s.counter==0)++s.counter;q.request=(uint64_t(net_local_id())<<32)^s.counter;
@@ -63,7 +61,7 @@ void fish_pickup_click(void* pickup,void* hand,void* method) try {
     void* fish=type?g_get_component.call(go,type,g_get_component.method):nullptr;
     if(!wild_synchronized_fish(fish,go,species)){native();return;}
     if(!fish_pickup_live()) {
-        if(s.failed)fish_pickup_notice("SNMP: подбор рыбы остановлен; нужен диагностический отчёт.");
+        if(s.failed)fish_pickup_notice("SNMP: fish pickup stopped; a diagnostic report is needed.");
         else if(g_local_is_host&&!net_peer_count())native();
         return;
     }
@@ -75,17 +73,17 @@ void fish_pickup_click(void* pickup,void* hand,void* method) try {
     if(!g_local_is_host){fish_pickup_request(pose);return;}
     fp::Identity id{s.session,pose.fish,pose.prefab,s.epoch};const auto key=fp::key(id);
     auto found=s.hosts.find(key);
-    if(found!=s.hosts.end()&&found->second.authority.reserved){fish_pickup_notice("SNMP: эту рыбу уже подбирает напарник.");return;}
+    if(found!=s.hosts.end()&&found->second.authority.reserved){fish_pickup_notice("SNMP: your partner is already picking up this fish.");return;}
     void* inventory=read_static_object_field(g_inventory_class,"main"),*container=contents_inventory();
     if(!inventory||!container||!g_contents_api.room.call(container,pickup,g_contents_api.room.method)){
-        fish_pickup_notice("SNMP: в инвентаре нет места для рыбы.");return;
+        fish_pickup_notice("SNMP: no inventory space for the fish.");return;
     }
     if(fish_pickup_revision(pose.fish)==UINT64_MAX)return;
     lc::Message done;done.kind=lc::Done;done.locker=key;done.recipient=0;done.revision=fish_pickup_revision(pose.fish)+1;
     if(++s.counter==0)++s.counter;done.request=(uint64_t(net_local_id())<<32)^s.counter;
     done.item.tech=tech;
     if(!contents_id(pickup,&done.item.id)||!fish_pickup_serialize(pickup,&done.item.data)||
-        !fish_pickup_journal(done,net_local_id())){fish_pickup_notice("SNMP: не удалось подготовить журнал подбора.");return;}
+        !fish_pickup_journal(done,net_local_id())){fish_pickup_notice("SNMP: could not prepare the pickup journal.");return;}
     contents_suppress(pickup);bool ok=g_fish_pickup_api.pickup.call(inventory,pickup,false,g_fish_pickup_api.pickup.method);
     ContentsNativeItem actual;
     if(!ok||!fish_pickup_inventory_item(done,&actual)) {
@@ -95,7 +93,7 @@ void fish_pickup_click(void* pickup,void* hand,void* method) try {
     if(!fish_pickup_journal(done,net_local_id(),true)){s.failed=true;return;}
     fish_pickup_done_local(done);done.item.data.clear();fish_pickup_send(done);
     LOG_INFO("fish pickup: host local inventory applied item=%s",done.item.id.c_str());
-} catch(...){g_fish_pickup.failed=true;fish_pickup_notice("SNMP: ошибка локального подбора рыбы; сохрани диагностику.");}
+} catch(...){g_fish_pickup.failed=true;fish_pickup_notice("SNMP: local fish pickup error; save diagnostics.");}
 
 void fish_pickup_ui(void* reticle) {
     auto& s=g_fish_pickup;auto& a=g_fish_pickup_api;
@@ -128,8 +126,6 @@ void fish_pickup_ui(void* reticle) {
     BoomerangReplica* chosen=nullptr;
     BoomerangReplica* recent=nullptr;
     for(auto& r:g_boomerang.replicas) {
-        // Keep the reticle usable for as long as the guest still sees this
-        // fish. The host validates its current position before granting pickup.
         if(!r.handle||r.hidden||!r.written||
            boomerang_sync::hidden(r.receiver.has_pose(),r.receiver.age(now))||
            fish_pickup_suppressed(r.identity))continue;
@@ -162,8 +158,6 @@ void fish_pickup_ui(void* reticle) {
             distance_sq>fp::kUseDistance*fp::kUseDistance) continue;
         nearest=along;chosen=&r;target=pos;
     }
-    // The touch may arrive a frame after the last reticle update. Prefer that
-    // displayed fish for the tap and revalidate the same fish below.
     const bool held_target = recent && (!chosen || (pressed && recent != chosen));
     if (held_target) {
         chosen=recent;
@@ -176,8 +170,6 @@ void fish_pickup_ui(void* reticle) {
     void* go=chosen->visual?chosen->visual:g_get_game_object.call(chosen->fish,g_get_game_object.method);
     if(!probe_exists(go))return;
     void* other=a.hand_target.call(hand,a.hand_target.method);
-    // Do not perform two interactions from the same tap when the native hand
-    // already has a different object (e.g. a locker behind a visual fish).
     if(probe_exists(other)&&!fish_pickup_child_of(other,go)) {
         recent_at = -1;
         if (pressed) LOG_INFO("fish pickup: guest input used by another native target");
