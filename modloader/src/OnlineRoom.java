@@ -1,4 +1,3 @@
-// Reconstructed by hand from the 0.3.65 APK bytecode. Not compiled or tested.
 package snmp.menu;
 
 import android.util.Log;
@@ -15,7 +14,6 @@ final class OnlineRoom {
     private static final int GAME_PORT = 47777, MAX_REMOTE_PEERS = 3, MAX_PACKET = 2048;
     private static final long HEARTBEAT_NS = 4_000_000_000L;
     private static final String TAG = "SNMP-Relay";
-    // status values passed to LobbyPanel.relayStatus
     private static final int READY = 2, DISCONNECTED = 6;
 
     private static Link current;
@@ -48,7 +46,6 @@ final class OnlineRoom {
         Log.w(TAG, "relay failure: " + lastFailure);
     }
 
-    /** Empty fingerprint: normal system trust. Otherwise pin the server's certificate. */
     private static SSLSocketFactory socketFactory(String fingerprint) throws Exception {
         if (fingerprint.isEmpty()) return (SSLSocketFactory) SSLSocketFactory.getDefault();
         if (fingerprint.length() != 64) throw new CertificateException("Invalid fingerprint");
@@ -115,7 +112,6 @@ final class OnlineRoom {
                     stage = "ws_upgrade";
                     WebSocket ws = new WebSocket(tls, host, port);
 
-                    // Join request: "SNR3", role (1 host, 2 guest), then 12-char code for guests.
                     stage = "room_admission";
                     byte[] hello = new byte[17];
                     System.arraycopy(MAGIC, 0, hello, 0, MAGIC.length);
@@ -132,7 +128,7 @@ final class OnlineRoom {
                         lastFailure = "stage=room_admission category=relay_reply reply=" + reply[0]
                                 + " hosting=" + hosting;
                         Log.i(TAG, "relay refused room: " + lastFailure);
-                        return; // finally block reconnects or reports status
+                        return;
                     }
                     if (length != 13) throw new IOException("Invalid room code reply");
                     String room = new String(reply, 1, 12, StandardCharsets.US_ASCII);
@@ -158,7 +154,6 @@ final class OnlineRoom {
             }
         }
 
-        /** Guests that had joined retry up to 5 times with exponential backoff. */
         private boolean reconnect(int status) {
             if (hosting || !joined || reconnects >= 5 || (status != 6 && status != 4)) return false;
             try {
@@ -201,7 +196,6 @@ final class OnlineRoom {
             new Thread(() -> send(udp, ws, route), "SNMP relay send").start();
         }
 
-        /** Game UDP to relay. Frame: u16 length (payload + 2), u16 route, payload. */
         private void send(DatagramSocket udp, WebSocket ws, int route) {
             byte[] in = new byte[MAX_PACKET + 1];
             DatagramPacket packet = new DatagramPacket(in, in.length);
@@ -236,7 +230,6 @@ final class OnlineRoom {
             }
         }
 
-        /** Relay to game UDP, with one local socket per remote route. */
         private void receive(WebSocket ws, InetAddress loopback) throws IOException {
             Map<Integer, DatagramSocket> peers = new HashMap<>();
             byte[] frame = new byte[MAX_PACKET + 4];
@@ -246,7 +239,7 @@ final class OnlineRoom {
                     if (length < 2) throw new IOException("Missing relay frame length");
                     int body = ((frame[0] & 255) << 8) | (frame[1] & 255);
                     if (length != body + 2) throw new IOException("Invalid relay frame length");
-                    if (body == 0) continue; // heartbeat
+                    if (body == 0) continue;
                     if (body < 2) throw new IOException("Invalid relay frame");
                     int route = ((frame[2] & 255) << 8) | (frame[3] & 255);
                     int payload = body - 2;
@@ -330,7 +323,6 @@ final class OnlineRoom {
                 throw new IOException("Invalid relay upgrade response");
         }
 
-        /** Reads one binary message, answering pings on the way. */
         int read(byte[] target) throws IOException {
             int total = 0;
             boolean continuation = false;
