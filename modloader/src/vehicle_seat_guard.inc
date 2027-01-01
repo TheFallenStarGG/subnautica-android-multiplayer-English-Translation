@@ -5,9 +5,6 @@ using VehicleEnterFn=void (*)(void*,void*,bool,bool,void*);
 VehicleClickFn g_seamoth_click_original=nullptr;
 VehicleEnterFn g_seamoth_enter_original=nullptr;
 bool g_seamoth_seat_hooks=false;
-// Unity 6000.0.44f1's class header differs from the old generated dump header.
-// Native SetupVTable reads the count at +0x12a (0x2560764, 0x2560b14), and
-// the table still starts at +0x138. +0x126 is an event count, not this count.
 constexpr size_t kSeamothVtableCountOffset=0x12a;
 
 std::uint32_t seamoth_seat_occupant(void* vehicle) {
@@ -50,11 +47,10 @@ void seamoth_seat_notice(std::uint32_t pilot,const char* entry) {
     if(now<next_notice)return;
     next_notice=now+1;
     LOG_INFO("vehicle seat: entry blocked type=SeaMoth pilot=%08x path=%s",pilot,entry);
-    // A UI failure must never turn a known occupied seat into an allowed entry.
     try {
         static Entry<void (*)(void*,void*)> message;
         if(!message)message.bind(find_method_typed(find_class_in_domain("","ErrorMessage"),"AddMessage",1,"system.string"));
-        void* text=cached_managed_string("Мотылёк занят напарником");
+        void* text=cached_managed_string("Your partner is using the Seamoth");
         if(message&&text)message.call(text,message.method);
     } catch(...) {LOG_WARN("vehicle seat: occupied message unavailable");}
 }
@@ -96,8 +92,6 @@ void install_seamoth_seat_hooks() {
     if(!seamoth||!vehicle)return;
     auto* click=find_method_typed(vehicle,"OnHandClick",1,"guihand");
     auto* enter=find_method_typed(seamoth,"EnterVehicle",3,"player");
-    // Change only SeaMoth's virtual table. Vehicle.OnHandClick is inherited,
-    // but changing its shared MethodInfo would also intercept other vehicles.
     void* click_original=reinterpret_cast<void*>(g_seamoth_click_original);
     void* enter_original=reinterpret_cast<void*>(g_seamoth_enter_original);
     const bool clicked=patch_managed_vtable_slot(seamoth,click,6,reinterpret_cast<void*>(&hooked_seamoth_hand_click),&click_original);
