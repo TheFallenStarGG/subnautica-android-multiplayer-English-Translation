@@ -1,0 +1,36 @@
+name: Build APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Android tools
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-29" "build-tools;35.0.0" "ndk;26.1.10909125" >/dev/null || true
+      - name: Build mod library
+        run: python3 tools/build.py --ndk "$ANDROID_HOME/ndk/26.1.10909125"
+      - name: Fetch installer dependencies
+        run: python3 tools/fetch_installer_dependencies.py
+      - name: Build and sign installer
+        env:
+          KEY_B64: ${{ secrets.SIGNING_KEY_B64 }}
+          SNMP_INSTALLER_SIGN_PASS: ${{ secrets.SIGNING_PASS }}
+        run: |
+          test -n "$KEY_B64" && test -n "$SNMP_INSTALLER_SIGN_PASS" || { echo "Add the SIGNING_KEY_B64 and SIGNING_PASS secrets"; exit 1; }
+          echo "$KEY_B64" | base64 -d > "$RUNNER_TEMP/key.p12"
+          ALIAS=$(keytool -list -v -keystore "$RUNNER_TEMP/key.p12" -storetype PKCS12 -storepass:env SNMP_INSTALLER_SIGN_PASS | sed -n 's/^Alias name: //p' | head -n1)
+          python3 tools/build_installer.py --keystore "$RUNNER_TEMP/key.p12" --alias "$ALIAS"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: snmp-installer
+          path: build/installer/snmp-installer-preview.apk
+          if-no-files-found: error
