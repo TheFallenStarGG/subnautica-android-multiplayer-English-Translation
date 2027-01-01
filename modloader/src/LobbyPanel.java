@@ -17,7 +17,6 @@ import android.widget.TextView;
 import java.lang.ref.WeakReference;
 import java.util.Locale;
 
-/** UI owned by the game activity. Native session actions run on the Unity thread. */
 public final class LobbyPanel {
     private static final int CYAN = 0xff93eee9;
     private static final int MUTED = 0xffb0c7d5;
@@ -44,7 +43,7 @@ public final class LobbyPanel {
         int mode = number(fields[0]);
         FrameLayout layer = new FrameLayout(activity);
         if (mode == 0 || mode == 4) {
-            Button entry = button(activity, mode == 0 ? "Совместная игра" : "Отменить запуск", mode == 0);
+            Button entry = button(activity, mode == 0 ? "Co-op" : "Cancel launch", mode == 0);
             entry.setOnClickListener(v -> act(mode == 0 ? 1 : 6, 0, 0));
             FrameLayout.LayoutParams placement = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END);
             placement.setMargins(dp(activity, 12), dp(activity, 12), dp(activity, 20), dp(activity, 12));
@@ -71,7 +70,7 @@ public final class LobbyPanel {
         int inset = dp(activity, 18);
         panel.setPadding(inset, inset, inset, inset);
         scroll.addView(panel, new ScrollView.LayoutParams(-1, -2));
-        TextView title = text(activity, mode == 1 ? "Совместная игра" : "Комната " + code(number(fields[8])), 23, Color.WHITE);
+        TextView title = text(activity, mode == 1 ? "Co-op" : "Room " + code(number(fields[8])), 23, Color.WHITE);
         title.setTypeface(null, Typeface.BOLD);
         title.setAccessibilityHeading(true);
         panel.addView(title);
@@ -81,7 +80,7 @@ public final class LobbyPanel {
         } else {
             room(activity, panel, fields, mode);
         }
-        addButton(activity, panel, mode == 1 ? "Закрыть" : "Выйти из лобби", false, true,
+        addButton(activity, panel, mode == 1 ? "Close" : "Leave lobby", false, true,
             () -> act(6, 0, 0));
         layer.setLayoutParams(new FrameLayout.LayoutParams(-1, -1));
         return layer;
@@ -89,14 +88,14 @@ public final class LobbyPanel {
 
     private static void browse(Activity activity, LinearLayout panel, String[] fields) {
         note(activity, panel, number(fields[6]) != 0
-            ? "Комната закрыта или место уже занято. Выберите другую комнату."
-            : "Подключите оба телефона к одной сети Wi-Fi.");
-        addButton(activity, panel, "Создать комнату", true, true, () -> act(2, 0, 0));
-        note(activity, panel, fields.length == 9 ? "Ищем доступные комнаты…" : "Доступные комнаты");
+            ? "The room is closed or already full. Choose another room."
+            : "Connect both phones to the same Wi-Fi network.");
+        addButton(activity, panel, "Create room", true, true, () -> act(2, 0, 0));
+        note(activity, panel, fields.length == 9 ? "Searching for rooms…" : "Available rooms");
         for (int i = 9; i + 1 < fields.length; i += 2) {
             int host = number(fields[i]);
             int room = number(fields[i + 1]);
-            addButton(activity, panel, "Комната " + code(room), false, true, () -> act(3, host, room));
+            addButton(activity, panel, "Room " + code(room), false, true, () -> act(3, host, room));
         }
     }
 
@@ -105,30 +104,30 @@ public final class LobbyPanel {
         boolean hostReady = number(fields[3]) != 0;
         boolean guestReady = number(fields[4]) != 0;
         boolean admitted = number(fields[2]) != 0;
-        note(activity, panel, "Хост " + code(number(fields[1])) + (hosting ? " (вы)" : "") + suffix(hostReady));
-        String guest = admitted ? "Гость " + code(number(fields[2])) + (hosting ? "" : " (вы)") + suffix(guestReady)
-            : hosting ? "Ожидаем второго игрока…" : "Подключаемся к комнате…";
+        note(activity, panel, "Host " + code(number(fields[1])) + (hosting ? " (you)" : "") + suffix(hostReady));
+        String guest = admitted ? "Guest " + code(number(fields[2])) + (hosting ? "" : " (you)") + suffix(guestReady)
+            : hosting ? "Waiting for the second player…" : "Connecting to the room…";
         note(activity, panel, guest);
         if (mode == 5) {
             int session = number(fields[7]);
             String status;
             switch (session) {
-                case 4: status = "Получаем мир от хоста…"; break;
-                case 5: status = "Мир получен. Начинаем загрузку…"; break;
+                case 4: status = "Receiving the world from the host…"; break;
+                case 5: status = "World received. Starting to load…"; break;
                 case 6:
-                case 7: status = "Не удалось загрузить мир. Если ошибка повторяется, выйдите из лобби и попробуйте снова."; break;
-                default: status = "Ждём, пока хост откроет и сохранит мир…"; break;
+                case 7: status = "The world failed to load. If this keeps happening, leave the lobby and try again."; break;
+                default: status = "Waiting for the host to open and save the world…"; break;
             }
             note(activity, panel, status);
             return;
         }
         boolean ready = hosting ? hostReady : guestReady;
-        addButton(activity, panel, ready ? "Снять готовность" : "Готов", true, hosting || admitted,
+        addButton(activity, panel, ready ? "Not ready" : "Ready", true, hosting || admitted,
             () -> act(4, 0, 0));
         if (hosting) {
             boolean start = number(fields[5]) != 0;
-            if (!start) note(activity, panel, "Выбор мира откроется, когда оба игрока будут готовы.");
-            addButton(activity, panel, "Выбрать и запустить мир", true, start, () -> act(5, 0, 0));
+            if (!start) note(activity, panel, "World selection opens when both players are ready.");
+            addButton(activity, panel, "Choose and start world", true, start, () -> act(5, 0, 0));
         }
     }
 
@@ -138,7 +137,7 @@ public final class LobbyPanel {
         return String.format(Locale.ROOT, "%08X", value);
     }
 
-    private static String suffix(boolean ready) { return ready ? " · Готов" : " · Не готов"; }
+    private static String suffix(boolean ready) { return ready ? " · Ready" : " · Not ready"; }
 
     private static void note(Activity activity, LinearLayout parent, String value) {
         TextView label = text(activity, value, 15, MUTED);
