@@ -1,8 +1,5 @@
 #include "managed_reference.h"
 
-// A new path, separate from the failed archive in player_marker.inc. The native
-// PingInstance lifecycle owns registration and UI projection. No vehicle, beacon,
-// save identifier or custom Canvas is created.
 struct PeerHudApi {
     bool ready = false;
     Entry<void (*)(void*,void*,void*)> ctor;
@@ -55,8 +52,7 @@ void hud_marker_destroy(const char* reason) {
     auto& m=g_peer_hud;
     void* go=m.go.get();
     if(hud_live(go)) {
-        // Only our dedicated GO; never deactivate/destroy the player's avatar.
-        g_set_active.call(go,false,g_set_active.method); // OnDisable unregisters immediately.
+        g_set_active.call(go,false,g_set_active.method);
         g_object_destroy.call(go,g_object_destroy.method);
     }
     if(go)LOG_INFO("peer HUD: removed peer=%08x reason=%s",m.peer,reason);
@@ -143,18 +139,14 @@ bool hud_marker_create(const PeerState& peer) {
     auto* ping=reinterpret_cast<Il2CppObject*>(m.ping.get());
     ManagedRoot id,label;
     char text[96];snprintf(text,sizeof(text),"snmp-peer-%08x-%08x-%u",net_local_id(),peer.id,g_world_context_generation);
-    if(!hud_retain(id,il2cpp_string_new(text))||!hud_retain(label,il2cpp_string_new("Напарник"))||
+    if(!hud_retain(id,il2cpp_string_new(text))||!hud_retain(label,il2cpp_string_new("Partner"))||
        !managed_reference_set_checked(ping,a.origin,reinterpret_cast<Il2CppObject*>(m.transform.get()))||
        !managed_reference_set_checked(ping,a.id,reinterpret_cast<Il2CppObject*>(id.get()))||
        !managed_reference_set_checked(ping,a.label,reinterpret_cast<Il2CppObject*>(label.get()))) {
         hud_marker_destroy("reference validation failed");return false;
     }
-    // Native registration uses a supported ping type; only this marker's own
-    // widget receives the player silhouette, without changing any vehicle icons.
     int32_t type=2;
     bool visible=true,display=true;
-    // UpdatePings uses range as FADE-IN width: alpha = lerp(alphaMin,alphaMax,
-    // clamp((distance-minDist)/range)). 500 made a nearby marker almost invisible.
     float range=1.0f,min_distance=0.5f;
     il2cpp_field_set_value(ping,a.type,&type);
     il2cpp_field_set_value(ping,a.visible,&visible);
@@ -164,16 +156,12 @@ bool hud_marker_create(const PeerState& peer) {
     if(a.initialized.call(m.ping.get(),a.initialized.method)) {
         hud_marker_destroy("unexpected early initialization");return false;
     }
-    // This is the exact native getter reached by the old crash's 0x2c98904 frame.
-    // Prove it reads our intended transform before HUD registration can see it.
     const Vector3 actual=a.ping_position.call(m.ping.get(),a.ping_position.method);
     if(!std::isfinite(actual.x)||!std::isfinite(actual.y)||!std::isfinite(actual.z)||
        fabsf(actual.x-position.x)>0.01f||fabsf(actual.y-position.y)>0.01f||fabsf(actual.z-position.z)>0.01f) {
         hud_marker_destroy("native position validation failed");return false;
     }
     m.peer=peer.id;m.context=g_world_context_generation;m.created_at=build_now();m.widget_reports=0;
-    // OnEnable sees initialized=false; the game's Start then calls Initialize exactly
-    // once. No manual registration, no stack references, no copied scene identifier.
     g_set_active.call(m.go.get(),true,g_set_active.method);
     LOG_INFO("peer HUD: created peer=%08x origin=%p reference_verified=1 native_position_verified=1 type=2 context=%u",m.peer,m.transform.get(),m.context);
     return true;
