@@ -1,4 +1,3 @@
-// Included after build_sync.inc, on the Unity game thread only.
 namespace lc=locker_contents;
 using ContentsAddFn=uint8_t (*)(void*,void*,void*);
 using ContentsRemoveFn=uint8_t (*)(void*,void*,uint8_t,uint8_t,void*);
@@ -77,8 +76,6 @@ void contents_notify(const char* text) {
 }
 constexpr const char* kContentsJournal="/sdcard/Android/data/com.unknownworlds.subnautica/files/mod_log/locker_contents";
 std::string contents_journal_path(const lc::Message& m,uint32_t peer) {
-    // A journal is keyed by an opaque locker hash and peer, never by a path
-    // supplied in a packet. It contains serialized recovery bytes, not just IDs.
     uint8_t guid[16]{};guid_from_string(m.locker.c_str(),guid);char name[96]{};
     snprintf(name,sizeof(name),"/%08x-%08x%08x.journal",peer,lc::get32(guid),lc::get32(guid+4));
     return std::string(kContentsJournal)+name;
@@ -195,8 +192,6 @@ bool contents_parent(void* container,std::string* id,bool* is_reactor=nullptr) {
         *id=kPodStorageId;
         return true;
     }
-    // Resolve the Transform property through its getter rather than treating an
-    // ItemsContainer as a Unity Component.
     Entry<BuildObjectFn> tr;tr.bind(find_method(g_contents_api.items,"get_tr",0));
     void* transform=tr?tr.call(container,tr.method):nullptr;
     void* go=transform?g_get_game_object.call(transform,g_get_game_object.method):nullptr;
@@ -229,8 +224,6 @@ bool contents_parent(void* container,std::string* id,bool* is_reactor=nullptr) {
 bool contents_storage_id(void* storage, std::string* id) {
     void* container = contents_field(storage, g_locker_api.container_field);
     if (!container) return false;
-    // The game's storage points at the prefab root even if its hand target and
-    // ItemsContainer transform live on different child objects.
     void* root = contents_field(storage, g_contents_api.storage_root_field);
     if (void* pickup = waterproof_pickup(root); pickup && contents_waterproof_storage(pickup) == storage)
         return contents_id(pickup, id);
@@ -292,7 +285,6 @@ bool contents_baseline(const std::string& id) {
 void contents_snapshot(const std::string& id,uint32_t peer) {
     if(!contents_baseline(id))return;
     auto& a=g_contents_lockers[id].authority;
-    // A prepared transfer is deliberately invisible until its final native commit.
     if(a.reserved)return;
     lc::Message m;m.kind=lc::Snapshot;m.locker=id;m.recipient=peer;m.revision=a.revision;
     std::vector<ContentsNativeItem> actual;
@@ -308,8 +300,6 @@ bool contents_move(void* destination,void* item) {
 }
 bool contents_remove_copy(void* container,ContentsNativeItem& item,bool is_reactor=false) {
     ContentsScope scope;
-    // The reactor's normal extraction callback refuses fuel. Apply host state
-    // with the same forced removal that the game uses when burning fuel.
     uint8_t ok=g_contents_remove_original(container,item.inventory_item,is_reactor,0,g_contents_api.remove.method);
     if(!ok)return false;
     contents_suppress(item.pickup);void* go=g_get_game_object.call(item.pickup,g_get_game_object.method);
@@ -324,7 +314,7 @@ void contents_host_commit(uint32_t peer,const lc::Message& q) {
     void* container=contents_container(q.locker);if(!container)return;
     ContentsNativeItem native;
     if(request.deposit) {
-        if(!contents_item(container,request.item.id,&native))return; // asynchronous load owns this path
+        if(!contents_item(container,request.item.id,&native))return;
     } else if(contents_item(container,request.item.id,&native)) {
         if(!contents_remove_copy(container,native))return;
     }
@@ -342,14 +332,14 @@ void contents_apply_grant(const lc::Message& grant) {
     void* source=q.deposit?contents_inventory():contents_container(q.locker);
     void* destination=q.deposit?contents_container(q.locker):contents_inventory();ContentsNativeItem item;
     lc::Message intent=q;intent.kind=lc::Grant;
-    if(!contents_journal(intent,net_local_id())){contents_notify("SNMP: не удалось записать журнал переноса; предмет остаётся на месте.");return;}
+    if(!contents_journal(intent,net_local_id())){contents_notify("SNMP: could not write the transfer journal; the item stays where it is.");return;}
     if(!destination||!contents_item(source,q.item.id,&item)||!contents_move(destination,item.inventory_item)) {
         lc::Message cancel=q;cancel.kind=lc::Cancel;contents_send(cancel);
-        contents_notify("SNMP: перенос отменён: нет места или предмет уже перемещён.");contents_journal_done(q,net_local_id());pending={};return;
+        contents_notify("SNMP: transfer cancelled: no space or the item was already moved.");contents_journal_done(q,net_local_id());pending={};return;
     }
     contents_suppress(item.pickup);pending.applied=true;
     lc::Message m=q;m.kind=lc::Applied;
-    if(!contents_journal(m,net_local_id())){g_contents_api.failed=true;contents_notify("SNMP: ошибка журнала после переноса. Сохрани диагностику.");return;}
+    if(!contents_journal(m,net_local_id())){g_contents_api.failed=true;contents_notify("SNMP: journal error after transfer. Save diagnostics.");return;}
     contents_send(m);pending.next_send=build_now()+2;
 }
 uint8_t contents_add_hook(void* destination,void* item,void* method) {
@@ -359,14 +349,13 @@ uint8_t contents_add_hook(void* destination,void* item,void* method) {
     const bool source_locker=contents_parent(source,&from,&source_reactor);
     const bool destination_locker=contents_parent(destination,&to,&destination_reactor);
     if((source_reactor&&!source_locker)||(destination_reactor&&!destination_locker)) {
-        contents_notify("SNMP: синхронизация биореактора ещё не готова.");return 0;
+        contents_notify("SNMP: bioreactor sync is not ready yet.");return 0;
     }
     if(!source_locker&&!destination_locker)return g_contents_add_original(destination,item,method);
     if(!g_build_baseline&&!(g_local_is_host&&(source_reactor||destination_reactor)))
         return g_contents_add_original(destination,item,method);
     if(g_contents_api.failed)return 0;
     if((source_reactor||destination_reactor)&&!g_reactor_update_installed)return 0;
-    // Swaps and transfers to other storage are refused before the source is removed.
     void* inventory=contents_inventory();
     if(source_locker==destination_locker||
        (source_locker?destination!=inventory:source!=inventory))return 0;
@@ -374,14 +363,14 @@ uint8_t contents_add_hook(void* destination,void* item,void* method) {
     if(g_contents_pending.used||g_contents_load.active)return 0;
     auto& local=g_contents_lockers[id];
     if(g_local_is_host){if(!contents_baseline(id)||local.authority.reserved)return 0;}
-    else if(!local.ready||local.repairing){contents_query(id);contents_notify("SNMP: содержимое обновляется. Повтори перенос через секунду.");return 0;}
+    else if(!local.ready||local.repairing){contents_query(id);contents_notify("SNMP: contents are updating. Retry the transfer in a second.");return 0;}
     void* pickup=contents_field(item,g_contents_api.item_pickup);lc::Message q;
     q.kind=lc::Request;q.locker=id;q.recipient=net_session_host_id();q.request=++g_contents_request;
     q.revision=g_local_is_host?local.authority.revision:local.revision;q.deposit=destination_locker;
     if(!build_live(pickup)||!contents_id(pickup,&q.item.id))return 0;
     q.item.tech=int32_t(g_pickup_get_tech.call(pickup,g_pickup_get_tech.method));
     if(destination_reactor&&!g_bioreactor_api.can_add.call(q.item.tech,g_bioreactor_api.can_add.method))return 0;
-    if(!contents_serialize(pickup,&q.item.data)){contents_notify("SNMP: не удалось сохранить состояние предмета; перенос не выполнен.");return 0;}
+    if(!contents_serialize(pickup,&q.item.data)){contents_notify("SNMP: could not save the item state; transfer not done.");return 0;}
     if(g_local_is_host) {
         auto grant=local.authority.begin(net_local_id(),q);if(grant.kind!=lc::Grant)return 0;
         bool ok=contents_move(destination,item);contents_suppress(pickup);
@@ -400,7 +389,7 @@ uint8_t contents_add_hook(void* destination,void* item,void* method) {
 uint8_t contents_remove_hook(void* self,void* item,uint8_t forced,uint8_t verbose,void* method) {
     if(!g_contents_internal&&g_contents_api.ready&&contents_world_ready()) {
         std::string id;
-        if(contents_parent(self,&id))return 0; // all authorized moves use the internal scope
+        if(contents_parent(self,&id))return 0;
         if(g_contents_pending.used) {
             void* pickup=contents_field(item,g_contents_api.item_pickup);std::string item_id;
             if(contents_id(pickup,&item_id)&&item_id==g_contents_pending.request.item.id)return 0;
@@ -425,10 +414,10 @@ void contents_click_hook(void* storage,void* hand,void* method) {
     if(!g_contents_api.ready||!contents_world_ready()){g_contents_click_original(storage,hand,method);return;}
     std::string id;
     if(!contents_storage_id(storage,&id)){g_contents_click_original(storage,hand,method);return;}
-    if(g_contents_api.failed){contents_notify("SNMP: перенос вещей остановлен; сохрани отчёт диагностики.");return;}
+    if(g_contents_api.failed){contents_notify("SNMP: item transfers stopped; save a diagnostic report.");return;}
     if(g_local_is_host){
         if(contents_baseline(id)&&!g_contents_lockers[id].authority.reserved)g_contents_click_original(storage,hand,method);
-        else contents_notify("SNMP: шкаф занят переносом другого игрока.");
+        else contents_notify("SNMP: the locker is busy with another player's transfer.");
         return;
     }
     auto& local=g_contents_lockers[id];
@@ -441,12 +430,12 @@ void contents_waterproof_pickup_click(void* target, void* hand, void* method) {
     std::string id;
     if (contents_world_ready() && contents_waterproof_storage(pickup) && contents_id(pickup, &id)) {
         if (contents_locker_busy(id.c_str()) || g_waterproof_remote.count(id)) {
-            contents_notify("SNMP: контейнер занят другим игроком.");
+            contents_notify("SNMP: another player is using the container.");
             return;
         }
         if (!g_local_is_host && !g_contents_lockers[id].ready) {
             contents_query(id);
-            contents_notify("SNMP: содержимое обновляется. Повтори попытку через секунду.");
+            contents_notify("SNMP: contents are updating. Try again in a second.");
             return;
         }
     }
@@ -457,7 +446,7 @@ uint8_t contents_deconstruct_hook(void* self,void** reason,void* method) {
         void* storage=contents_field(self,g_contents_api.obstacle_storage);
         std::string id;
         if(contents_parent(contents_field(storage,g_locker_api.container_field),&id)&&contents_locker_busy(id.c_str())) {
-            if(reason)*reason=il2cpp_string_new("SNMP: дождись завершения переноса вещей в шкафу.");
+            if(reason)*reason=il2cpp_string_new("SNMP: wait for the locker transfer to finish.");
             return 0;
         }
     }
@@ -491,8 +480,6 @@ bool contents_bind() {
     a.storage_root_field=build_field_on(storage,"prefabRoot",0x28);
     a.notify.bind(find_method(build_class("ErrorMessage"),"AddMessage",1));
     auto* array=find_class_in_domain("System","Array");
-    // SetValue(object, int) is the only two-argument overload with an Int32
-    // index; the other overload accepts an Int64 or an index array.
     void* iter=nullptr;
     for(auto* m=il2cpp_class_get_methods(array,&iter);m;m=il2cpp_class_get_methods(array,&iter)) {
         if(strcmp(il2cpp_method_get_name(m),"SetValue")||il2cpp_method_get_param_count(m)!=2)continue;
@@ -521,7 +508,6 @@ void contents_install() {
         {a.items,a.allow_remove.method,8,reinterpret_cast<void*>(&contents_allow_remove_hook),reinterpret_cast<void**>(&g_contents_allowed_remove_original)},
         {build_class("StorageContainer"),a.click.method,6,reinterpret_cast<void*>(&contents_click_hook),reinterpret_cast<void**>(&g_contents_click_original)},
         {build_class("StorageObstacle"),a.deconstruct.method,5,reinterpret_cast<void*>(&contents_deconstruct_hook),reinterpret_cast<void**>(&g_contents_deconstruct_original)}};
-    // Validate the whole set before the first mutation.
     void* entries[5]{};uint16_t slot=0,count=0;
     for(int i=0;i<5;++i){entries[i]=base_geometry::completion_vtable_entry(hooks[i].klass,hooks[i].method,&slot,&count,hooks[i].slot);if(!entries[i])return;}
     for(int i=0;i<5;++i){if(!*hooks[i].original)*hooks[i].original=*static_cast<void**>(entries[i]);if(!write_pointer(entries[i],hooks[i].replacement)){a.failed=true;return;}}
@@ -566,7 +552,7 @@ void contents_reconcile(const std::string& id) {
     for(auto& i:actual) {
         auto expected=std::find_if(local.manifest.begin(),local.manifest.end(),[&](const lc::Item& x){return x.id==i.state.id;});
         if(expected==local.manifest.end()){if(!contents_remove_copy(container,i,reactor))return;}
-        else if(expected->tech!=i.state.tech){g_contents_api.failed=true;contents_notify("SNMP: конфликт типа предмета в шкафу; синхронизация остановлена.");return;}
+        else if(expected->tech!=i.state.tech){g_contents_api.failed=true;contents_notify("SNMP: item type conflict in the locker; sync stopped.");return;}
     }
     bool missing=false;
     for(auto& expected:local.manifest) {
@@ -582,18 +568,15 @@ void contents_reconcile(const std::string& id) {
 bool contents_start_load(uint32_t origin,const lc::Message& message) {
     auto& a=g_contents_api;auto& load=g_contents_load;
     if(load.active||message.item.data.empty()||message.item.data.size()>lc::kMaxItemBytes)return false;
-    // Never deserialize a peer's bytes over a real item in this player's hands.
     uint8_t guid[16]{};guid_from_string(message.item.id.c_str(),guid);
     void* existing=find_pickupable_by_guid(guid);void* existing_uid=nullptr;
     if(existing){
         void* go=g_get_game_object.call(existing,g_get_game_object.method);
-        if(object_in_local_inventory(go)){contents_notify("SNMP: конфликт владельца предмета; перенос остановлен.");return false;}
+        if(object_in_local_inventory(go)){contents_notify("SNMP: item ownership conflict; transfer stopped.");return false;}
         void* inventory_item=contents_field(existing,a.pickup_inventory_item);
         if(contents_field(inventory_item,a.item_owner)||g_go_get_active_self.call(go,g_go_get_active_self.method)) {
             LOG_WARN("locker contents: duplicate owned/active identity item=%s; refusing overwrite",message.item.id.c_str());return false;
         }
-        // World pickup replication intentionally retains an inactive copy. The
-        // game's restore API accepts its exact UID and updates that copy in place.
         existing_uid=build_uid(existing);if(!existing_uid)return false;
     }
     void* bytes=il2cpp_array_new(a.byte,unsigned(message.item.data.size()));
@@ -619,27 +602,27 @@ void contents_poll_load() {
     auto& a=g_contents_api;auto& load=g_contents_load;if(!load.active)return;
     void* result=contents_field(load.task,load.result_field);void* go=contents_field(result,load.value_field);
     if(!build_live(go)) {
-        if(build_now()-load.started>30){a.failed=true;contents_notify("SNMP: восстановление предмета не завершилось. Сохрани отчёт диагностики; не повторяй перенос.");}
+        if(build_now()-load.started>30){a.failed=true;contents_notify("SNMP: item recovery did not finish. Save a diagnostic report; do not retry the transfer.");}
         return;
     }
     void* pickup=g_get_component.call(go,g_pickupable_type,g_get_component.method);std::string id;
     if(!pickup||!contents_id(pickup,&id)||id!=load.message.item.id||
        int32_t(g_pickup_get_tech.call(pickup,g_pickup_get_tech.method))!=load.message.item.tech) {
-        a.failed=true;contents_notify("SNMP: восстановленный предмет не прошёл проверку идентификатора/типа.");return;
+        a.failed=true;contents_notify("SNMP: recovered item failed the ID/type check.");return;
     }
     bool reactor=false;
     void* container=contents_container(load.message.locker,&reactor);if(!container)return;
     if(reactor&&!g_bioreactor_api.can_add.call(load.message.item.tech,g_bioreactor_api.can_add.method)) {
-        a.failed=true;contents_notify("SNMP: реактор отклонил тип восстановленного топлива.");return;
+        a.failed=true;contents_notify("SNMP: the reactor rejected the recovered fuel type.");return;
     }
-    if(!a.room.call(container,pickup,a.room.method)){a.failed=true;contents_notify("SNMP: в шкафу нет места для подтверждённого переноса; операция удерживается.");return;}
+    if(!a.room.call(container,pickup,a.room.method)){a.failed=true;contents_notify("SNMP: no locker space for the confirmed transfer; it is on hold.");return;}
     contents_suppress(pickup);
     void* inventory_item=nullptr;
     {ContentsScope scope;
         if(g_pickup_original_slot)g_pickup_original_slot.call(pickup,false,g_pickup_original_slot.method);
         inventory_item=a.add_pickup.call(container,pickup,a.add_pickup.method);
     }
-    if(!inventory_item){a.failed=true;contents_notify("SNMP: игра отклонила добавление восстановленного предмета.");return;}
+    if(!inventory_item){a.failed=true;contents_notify("SNMP: the game refused to add the recovered item.");return;}
     g_set_active.call(go,false,g_set_active.method);
     auto message=load.message;uint32_t origin=load.origin;
     load={};for(int i=0;i<4;++i)a.array_set.call(a.roots,nullptr,i,a.array_set.method);
@@ -692,13 +675,12 @@ void contents_handle(uint32_t origin,const lc::Message& m) {
             if(!a.reserved||!(a.pending.key==lc::Key{origin,m.request}))return;
             auto granted=a.pending.request;granted.kind=lc::Applied;ContentsNativeItem existing;
             if(granted.deposit&&!contents_item(contents_container(m.locker),granted.item.id,&existing)) {
-                if(!contents_start_load(origin,granted)){g_contents_api.failed=true;contents_notify("SNMP: подтверждённый перенос удерживается: предмет не удалось восстановить.");}
+                if(!contents_start_load(origin,granted)){g_contents_api.failed=true;contents_notify("SNMP: confirmed transfer on hold: the item could not be recovered.");}
             } else contents_host_commit(origin,granted);
             return;
         }
         return;
     }
-    // Guests accept state and permission ONLY from the selected session host.
     if(origin!=host)return;
     const auto* build=g_locker_registry.find(m.locker.c_str());
     if(build&&build->removal_applied)return;
@@ -706,9 +688,9 @@ void contents_handle(uint32_t origin,const lc::Message& m) {
     if(m.kind==lc::Grant){contents_apply_grant(m);return;}
     if(m.kind==lc::Reject) {
         if(g_contents_pending.used&&g_contents_pending.request.request==m.request&&g_contents_pending.request.locker==m.locker) {
-            if(g_contents_pending.applied){g_contents_api.failed=true;contents_notify("SNMP: конфликт подтверждения переноса. Сохрани диагностику.");return;}
+            if(g_contents_pending.applied){g_contents_api.failed=true;contents_notify("SNMP: transfer confirmation conflict. Save diagnostics.");return;}
             g_contents_pending={};local.ready=false;local.next_query=0;contents_query(m.locker);
-            contents_notify("SNMP: содержимое изменилось или занято другим игроком. Повтори перенос после обновления.");
+            contents_notify("SNMP: contents changed or are in use by another player. Retry after they update.");
         }return;
     }
     if(m.kind==lc::Snapshot) {
@@ -726,7 +708,7 @@ void contents_handle(uint32_t origin,const lc::Message& m) {
     if(m.kind==lc::Done) {
         const bool own=g_contents_pending.used&&m.recipient==local_id&&g_contents_pending.request.request==m.request&&g_contents_pending.request.locker==m.locker;
         if(own) {
-            if(!g_contents_pending.applied){g_contents_api.failed=true;contents_notify("SNMP: подтверждение пришло до локального переноса.");return;}
+            if(!g_contents_pending.applied){g_contents_api.failed=true;contents_notify("SNMP: confirmation arrived before the local transfer.");return;}
             contents_journal_done(g_contents_pending.request,local_id);
             g_contents_pending={};local.revision=m.revision;local.ready=true;
             LOG_INFO("locker contents: transfer finished id=%s item=%s request=%llu revision=%llu",m.locker.c_str(),m.item.id.c_str(),(unsigned long long)m.request,(unsigned long long)m.revision);return;
@@ -766,20 +748,18 @@ void tick_locker_contents(const LocalState& local) try {
     contents_install_waterproof_pickup();
     if(!g_contents_journal_checked){
         g_contents_journal_checked=true;
-        if(!contents_check_journals()){a.failed=true;contents_notify("SNMP: найден незавершённый перенос прошлого запуска. Вещи сохранены в журнале; нужен отчёт диагностики.");return;}
+        if(!contents_check_journals()){a.failed=true;contents_notify("SNMP: unfinished transfer found from the last run. Items are saved in the journal; a diagnostic report is needed.");return;}
     }
     uint8_t session[16]{};uint32_t epoch=0;
     if(!net_geometry_session(session,&epoch))return;
     if(g_reactor_update_installed&&!g_bioreactor_api.ready)build_bioreactor_resolve();
     if(!g_contents_context||g_contents_epoch!=epoch||memcmp(session,g_contents_session,16)) {
         if(g_contents_context&&(g_contents_pending.used||g_contents_load.active)) {
-            a.failed=true;contents_notify("SNMP: сессия сменилась во время переноса. Сохрани диагностику перед перезапуском.");return;
+            a.failed=true;contents_notify("SNMP: session changed during a transfer. Save diagnostics before restarting.");return;
         }
         g_contents_lockers.clear();g_contents_assembly.clear();g_contents_outgoing.clear();g_contents_incoming.clear();
         memcpy(g_contents_session,session,16);g_contents_epoch=epoch;g_contents_context=true;
     }
-    // EscapePod.StorageOpen opens its PDA directly. Start reconciling the
-    // built-in locker before the first drag through the transfer hooks.
     if(!g_local_is_host&&contents_container(kPodStorageId)) {
         auto& pod=g_contents_lockers[kPodStorageId];
         if(!pod.ready&&!pod.repairing&&!g_contents_pending.used)contents_query(kPodStorageId);
@@ -792,8 +772,6 @@ void tick_locker_contents(const LocalState& local) try {
         const auto* build=g_locker_registry.find(entry.first.c_str());
         if(build&&build->removal_applied)continue;
         contents_reconcile(entry.first);
-        // Queries made while the host reserves an item receive no stale snapshot.
-        // Keep the open/refresh request alive without requiring another tap.
         if(!entry.second.ready&&!entry.second.repairing&&!g_contents_pending.used)contents_query(entry.first);
     }
     if(g_contents_pending.used&&build_now()>=g_contents_pending.next_send&&g_contents_outgoing.size()<8) {
@@ -811,11 +789,9 @@ void tick_locker_contents(const LocalState& local) try {
     }
 } catch(...){
     g_contents_api.failed=true;
-    contents_notify("SNMP: ошибка переноса вещей; повторные операции остановлены. Сохрани диагностический ZIP.");
+    contents_notify("SNMP: item transfer error; further transfers stopped. Save a diagnostic ZIP.");
 }
 
-// Unity dispatches MonoBehaviour.Update through the method table. The native
-// burn removes fuel directly, outside the ItemsContainer interface used by the UI.
 void contents_reactor_update(void* reactor,void* method) try {
     auto native=[&](){g_reactor_update.call(reactor,method);};
     if(!g_reactor_update_installed||!g_contents_api.hooks||!g_contents_context||!g_role_known||
